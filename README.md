@@ -1,0 +1,36 @@
+# wireguard-install
+
+Lightweight, interactive WireGuard installer that provisions a server and its first client on common Linux distributions (Debian/Ubuntu, RHEL/Alma/Rocky/Amazon Linux/Fedora, Arch). It sets up a single interface, generates keys, writes server/client configs, enables forwarding, and prints a QR code for quick mobile import.
+
+## Requirements
+- Root privileges and `systemd`
+- Working `iptables` (the script manages rules directly) and kernel WireGuard support
+- Network access to install packages and fetch your public IP
+
+## Usage
+```bash
+curl -O https://raw.githubusercontent.com/<your-org>/wireguard-install/main/wireguard-install.sh
+chmod +x wireguard-install.sh
+sudo ./wireguard-install.sh
+```
+
+The installer will prompt you for:
+- VPN subnet: 10.8.0.0/24 (default), 10.9.0.0/24, or 192.168.100.0/24; it refuses a subnet already present in the routing table
+- AllowedIPs: full-tunnel (`0.0.0.0/0`, default) or split-tunnel (VPN subnet only)
+- Listen port (default 51820)
+- Client name (default `client`)
+- Public endpoint (auto-detected via api.ipify.org, editable)
+
+On completion it writes:
+- Server config: `/etc/wireguard/wg0.conf`
+- Client config: `/etc/wireguard/clients/<client>.conf` (mode 600), plus an ANSI QR if `qrencode` is available
+- Keys: `/etc/wireguard/keys` (umask 077 enforced)
+
+## Managing clients and removal
+- Run the script again when `wg0.conf` exists to add another client or remove WireGuard entirely.
+- Removal disables `wg-quick@wg0`, deletes `/etc/wireguard`, and uninstalls WireGuard/qrencode packages for your distro.
+
+## Notes and limitations
+- IPv4 only; IPv6 peers and routes are not configured.
+- Assumes direct `iptables` management; if `firewalld` or `ufw` is active you will be prompted before continuing.
+- Default DNS for clients is `1.1.1.1`; adjust the generated client config if you need another resolver.

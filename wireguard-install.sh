@@ -1,4 +1,6 @@
 #!/bin/bash
+set -euo pipefail
+umask 077
 # Lightweight WireGuard installer and one-client generator.
 # Supports Debian/Ubuntu/Fedora/CentOS/RHEL/Alma/Rocky/Amazon Linux/Arch.
 
@@ -10,6 +12,8 @@ CLIENT_ALLOWED_IPS="0.0.0.0/0"
 WG_KEY_DIR="/etc/wireguard/keys"
 SERVER_PRIV_FILE="$WG_KEY_DIR/server.key"
 SERVER_PUB_FILE="$WG_KEY_DIR/server.pub"
+SUBNET_CHOICE=""
+export DEBIAN_FRONTEND="${DEBIAN_FRONTEND:-noninteractive}"
 
 # Default subnet choice values (similar to the OpenVPN script presets)
 function set_vpn_subnet() {
@@ -35,12 +39,27 @@ function set_vpn_subnet() {
 	esac
 }
 
+function ensure_subnet_available() {
+	local in_use=0
+	while read -r route _; do
+		if [[ $route == "$VPN_IPV4_CIDR" ]]; then
+			in_use=1
+			break
+		fi
+	done < <(ip -4 route show | awk '{print $1}')
+	if [[ $in_use -eq 1 ]]; then
+		echo "Selected subnet $VPN_IPV4_CIDR is already present on this host. Pick another subnet to avoid conflicts."
+		return 1
+	fi
+	return 0
+}
+
 set_vpn_subnet 1
 
 function load_existing_network() {
 	if [[ -f "$WG_CONF" ]]; then
 		local addr line
-		line=$(grep -m1 '^Address' "$WG_CONF")
+		line=$(grep -m1 '^Address' "$WG_CONF" || true)
 		addr=$(echo "$line" | awk '{print $3}')
 		if [[ -n $addr ]]; then
 			VPN_IPV4_GW=${addr%%/*}
@@ -62,16 +81,25 @@ function require_root() {
 function detect_os() {
 	if [[ -e /etc/debian_version ]]; then
 		OS_FAMILY="debian"
-	elif [[ -e /etc/arch-release ]]; then
+		return
+	fi
+	if [[ -e /etc/arch-release ]]; then
 		OS_FAMILY="arch"
-	elif [[ -e /etc/system-release ]]; then
+		return
+	fi
+	if [[ -e /etc/os-release ]]; then
 		. /etc/os-release
-		if [[ $ID == "fedora" || $ID_LIKE == "fedora" || $ID == "amzn" || $ID == "amzn2023" || $ID == "rocky" || $ID == "almalinux" || $ID == "centos" || $ID == "ol" ]]; then
+		local like id_line
+		like=" ${ID_LIKE:-} "
+		id_line=" ${ID:-} "
+		if [[ $id_line == *"amzn"* || $id_line == *"amzn2023"* ]]; then
+			OS_FAMILY="rhel"
+		elif [[ $like == *"rhel"* || $like == *"fedora"* || $like == *"centos"* || $like == *"almalinux"* || $like == *"rocky"* || $like == *"ol"* ]]; then
 			OS_FAMILY="rhel"
 		fi
 	fi
 
-	if [[ -z $OS_FAMILY ]]; then
+	if [[ -z ${OS_FAMILY:-} ]]; then
 		echo "Unsupported distribution."
 		exit 1
 	fi
@@ -103,18 +131,50 @@ function detect_default_interface() {
 	fi
 }
 
+function warn_managed_firewall() {
+	local firewalld_active=0
+	local ufw_active=0
+	if systemctl is-active --quiet firewalld 2>/dev/null; then
+		firewalld_active=1
+	fi
+	if command -v ufw >/dev/null 2>&1; then
+		local ufw_status
+		ufw_status=$(ufw status 2>/dev/null || true)
+		if [[ $ufw_status == *"Status: active"* ]]; then
+			ufw_active=1
+		fi
+	fi
+	if [[ $firewalld_active -eq 1 || $ufw_active -eq 1 ]]; then
+		local choice=""
+		until [[ $choice =~ ^[yn]$ ]]; do
+			read -rp "firewalld/ufw is active; this script adds iptables rules directly. Continue? [y/n]: " -e -i n choice
+		done
+		if [[ $choice == "n" ]]; then
+			echo "Aborting to avoid firewall conflicts."
+			exit 1
+		fi
+	fi
+}
+
 function prompt_settings() {
+	SUBNET_CHOICE=""
 	echo "WireGuard installer"
 	echo "-------------------"
 	# Subnet selection
-	echo "Choose the private subnet to use for VPN clients:"
-	echo "  1) 10.8.0.0/24 (default)"
-	echo "  2) 10.9.0.0/24"
-	echo "  3) 192.168.100.0/24"
-	until [[ $SUBNET_CHOICE =~ ^[1-3]$ ]]; do
-		read -rp "Subnet choice [1-3]: " -e -i 1 SUBNET_CHOICE
+	while true; do
+		echo "Choose the private subnet to use for VPN clients:"
+		echo "  1) 10.8.0.0/24 (default)"
+		echo "  2) 10.9.0.0/24"
+		echo "  3) 192.168.100.0/24"
+		until [[ $SUBNET_CHOICE =~ ^[1-3]$ ]]; do
+			read -rp "Subnet choice [1-3]: " -e -i 1 SUBNET_CHOICE
+		done
+		set_vpn_subnet "$SUBNET_CHOICE"
+		if ensure_subnet_available; then
+			break
+		fi
+		SUBNET_CHOICE=""
 	done
-	set_vpn_subnet "$SUBNET_CHOICE"
 
 	choose_client_allowed_ips
 
@@ -246,7 +306,7 @@ function next_client_ip_existing() {
 			if [[ $oct -gt $max_octet ]]; then
 				max_octet=$oct
 			fi
-		done < <(grep '^AllowedIPs' "$WG_CONF" | awk '{print $3}')
+		done < <(awk '/^AllowedIPs/ {print $3}' "$WG_CONF")
 	fi
 	local next=$((max_octet + 1))
 	local base
@@ -260,7 +320,7 @@ function add_client() {
 	choose_client_allowed_ips
 	local default_endpoint=""
 	if ls "$WG_CLIENT_DIR"/*.conf >/dev/null 2>&1; then
-		default_endpoint=$(grep -h '^Endpoint' "$WG_CLIENT_DIR"/*.conf | head -1 | awk '{print $3}')
+		default_endpoint=$(awk '/^Endpoint/ {print $3; exit}' "$WG_CLIENT_DIR"/*.conf 2>/dev/null || true)
 		default_endpoint=${default_endpoint%:*}
 	fi
 	read -rp "Client name: " -e -i "client" CLIENT_NAME
@@ -291,7 +351,22 @@ function remove_wireguard() {
 	fi
 	systemctl disable --now "wg-quick@${WG_IFACE}" 2>/dev/null || true
 	rm -rf /etc/wireguard
-	apt remove --purge -y wireguard >/dev/null 2>&1 || true
+	case $OS_FAMILY in
+	debian)
+		apt-get purge -y wireguard qrencode >/dev/null 2>&1 || true
+		apt-get autoremove -y >/dev/null 2>&1 || true
+		;;
+	arch)
+		pacman --noconfirm -Rns wireguard-tools qrencode >/dev/null 2>&1 || true
+		;;
+	rhel)
+		if command -v dnf >/dev/null 2>&1; then
+			dnf remove -y wireguard-tools qrencode >/dev/null 2>&1 || true
+		else
+			yum remove -y wireguard-tools qrencode >/dev/null 2>&1 || true
+		fi
+		;;
+	esac
 	echo "WireGuard configuration removed."
 	exit 0
 }
@@ -302,7 +377,7 @@ function manage_menu() {
 	echo "  1) Add a new client"
 	echo "  2) Remove WireGuard"
 	echo "  3) Exit"
-	local MENU_OPTION
+	local MENU_OPTION=""
 	until [[ $MENU_OPTION =~ ^[1-3]$ ]]; do
 		read -rp "Select an option [1-3]: " MENU_OPTION
 	done
@@ -322,6 +397,7 @@ function manage_menu() {
 require_root
 detect_os
 detect_default_interface
+warn_managed_firewall
 
 if [[ -f "$WG_CONF" ]]; then
 	manage_menu
