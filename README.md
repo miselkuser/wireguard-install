@@ -29,6 +29,14 @@ On completion it writes:
 - Client config: `/etc/wireguard/clients/<client>.conf` (mode 600), plus an ANSI QR if `qrencode` is available
 - Keys: `/etc/wireguard/keys` (umask 077 enforced)
 
+## Important behavior
+- Uses raw `iptables` PostUp/PostDown; it does not manage `firewalld`/`ufw` rules beyond warning you. Open/allow UDP `$WG_PORT` yourself if needed.
+- Enables IPv4 forwarding system-wide (`/etc/sysctl.d/99-wireguard.conf`).
+- Peer-to-peer traffic is allowed by default; choose the isolation prompt to insert a drop rule for wg↔wg forwarding.
+- MTU defaults to 1420 (safe for most WANs); lower it if you run over PPPoE or nested tunnels to avoid fragmentation.
+- Client DNS is configurable (default `1.1.1.1`); edit generated client configs if you need internal resolvers or split-DNS.
+- Keys live in `/etc/wireguard/keys` (mode 600, umask 077); `SaveConfig=false` prevents runtime mutations of `wg0.conf`.
+
 ## Managing clients and removal
 - Run the script again when `wg0.conf` exists to add another client or remove WireGuard entirely.
 - Removal stops and disables `wg-quick@wg0`, brings the `wg0` interface down, deletes `/etc/wireguard`, and uninstalls WireGuard/qrencode packages for your distro.
