@@ -28,7 +28,7 @@ On completion it writes:
 
 ## Managing clients and removal
 - Run the script again when `wg0.conf` exists to add another client or remove WireGuard entirely.
-- Removal disables `wg-quick@wg0`, deletes `/etc/wireguard`, and uninstalls WireGuard/qrencode packages for your distro.
+- Removal stops and disables `wg-quick@wg0`, brings the `wg0` interface down, deletes `/etc/wireguard`, and uninstalls WireGuard/qrencode packages for your distro.
 
 ## Notes and limitations
 - IPv4 only; IPv6 peers and routes are not configured.

@@ -349,7 +349,10 @@ function remove_wireguard() {
 		echo "Removal aborted."
 		exit 0
 	fi
+	# Stop and disable wg-quick service and bring interface down if present
 	systemctl disable --now "wg-quick@${WG_IFACE}" 2>/dev/null || true
+	wg-quick down "$WG_IFACE" 2>/dev/null || true
+	ip link delete "$WG_IFACE" 2>/dev/null || true
 	rm -rf /etc/wireguard
 	case $OS_FAMILY in
 	debian)
