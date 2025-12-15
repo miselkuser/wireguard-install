@@ -29,6 +29,9 @@ On completion it writes:
 - Client config: `/etc/wireguard/clients/<client>.conf` (mode 600), plus an ANSI QR if `qrencode` is available
 - Keys: `/etc/wireguard/keys` (umask 077 enforced)
 
+## Credits
+- Script structure and flow are inspired by the community-maintained https://github.com/angristan/openvpn-install project.
+
 ## Important behavior
 - Uses raw `iptables` PostUp/PostDown; it does not manage `firewalld`/`ufw` rules beyond warning you. Open/allow UDP `$WG_PORT` yourself if needed.
 - Enables IPv4 forwarding system-wide (`/etc/sysctl.d/99-wireguard.conf`).
