@@ -18,8 +18,11 @@ The installer will prompt you for:
 - VPN subnet: 10.8.0.0/24 (default), 10.9.0.0/24, or 192.168.100.0/24; it refuses a subnet already present in the routing table
 - AllowedIPs: full-tunnel (`0.0.0.0/0`, default) or split-tunnel (VPN subnet only)
 - Listen port (default 51820)
+- MTU (default 1420)
 - Client name (default `client`)
 - Public endpoint (auto-detected via api.ipify.org, editable)
+- Client DNS (default 1.1.1.1)
+- Whether to block traffic between VPN clients (peer isolation)
 
 On completion it writes:
 - Server config: `/etc/wireguard/wg0.conf`
@@ -32,5 +35,5 @@ On completion it writes:
 
 ## Notes and limitations
 - IPv4 only; IPv6 peers and routes are not configured.
-- Assumes direct `iptables` management; if `firewalld` or `ufw` is active you will be prompted before continuing.
-- Default DNS for clients is `1.1.1.1`; adjust the generated client config if you need another resolver.
+- Assumes direct `iptables` management; if `firewalld` or `ufw` is active you will be prompted before continuing. A peer isolation option inserts a drop rule to block client-to-client traffic.
+- Default DNS for clients is configurable at install time (default `1.1.1.1`).

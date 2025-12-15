@@ -13,6 +13,11 @@ WG_KEY_DIR="/etc/wireguard/keys"
 SERVER_PRIV_FILE="$WG_KEY_DIR/server.key"
 SERVER_PUB_FILE="$WG_KEY_DIR/server.pub"
 SUBNET_CHOICE=""
+CLIENT_DNS_DEFAULT="1.1.1.1"
+CLIENT_DNS="$CLIENT_DNS_DEFAULT"
+WG_MTU_DEFAULT="1420"
+WG_MTU="$WG_MTU_DEFAULT"
+ISOLATE_PEERS="n"
 export DEBIAN_FRONTEND="${DEBIAN_FRONTEND:-noninteractive}"
 
 # Default subnet choice values (similar to the OpenVPN script presets)
@@ -181,12 +186,30 @@ function prompt_settings() {
 	# Port
 	read -rp "WireGuard listen port: " -e -i "$WG_PORT" WG_PORT
 
+	# MTU (optional)
+	read -rp "WireGuard MTU (blank for default $WG_MTU_DEFAULT): " -e WG_MTU_INPUT
+	if [[ -n ${WG_MTU_INPUT:-} ]]; then
+		WG_MTU="$WG_MTU_INPUT"
+	else
+		WG_MTU="$WG_MTU_DEFAULT"
+	fi
+
 	# Client name
 	read -rp "Client name: " -e -i "client" CLIENT_NAME
 
 	# Endpoint
 	DEFAULT_ENDPOINT=$(curl -4 -fsS https://api.ipify.org || true)
 	read -rp "Public endpoint (IP or hostname): " -e -i "$DEFAULT_ENDPOINT" ENDPOINT
+
+	# Client DNS
+	read -rp "Client DNS server: " -e -i "$CLIENT_DNS_DEFAULT" CLIENT_DNS
+
+	# Peer isolation
+	local isolation_choice=""
+	until [[ $isolation_choice =~ (y|n) ]]; do
+		read -rp "Block traffic between VPN clients (isolate peers)? [y/n]: " -e -i n isolation_choice
+	done
+	ISOLATE_PEERS="$isolation_choice"
 }
 
 function enable_ip_forwarding() {
@@ -229,14 +252,22 @@ function next_client_ip() {
 
 function write_server_config() {
 	mkdir -p /etc/wireguard
+	local post_up post_down
+	post_up="iptables -t nat -A POSTROUTING -s $VPN_IPV4_CIDR -o $NIC -j MASQUERADE; iptables -A FORWARD -i $WG_IFACE -j ACCEPT; iptables -A FORWARD -i $NIC -o $WG_IFACE -j ACCEPT"
+	post_down="iptables -t nat -D POSTROUTING -s $VPN_IPV4_CIDR -o $NIC -j MASQUERADE; iptables -D FORWARD -i $WG_IFACE -j ACCEPT; iptables -D FORWARD -i $NIC -o $WG_IFACE -j ACCEPT"
+	if [[ $ISOLATE_PEERS == "y" ]]; then
+		post_up="iptables -I FORWARD -i $WG_IFACE -o $WG_IFACE -j DROP; $post_up"
+		post_down="iptables -D FORWARD -i $WG_IFACE -o $WG_IFACE -j DROP; $post_down"
+	fi
 	cat >"$WG_CONF" <<EOF
 [Interface]
 Address = $VPN_IPV4_GW/24
 ListenPort = $WG_PORT
 PrivateKey = $SERVER_PRIV_KEY
 SaveConfig = false
-PostUp = iptables -t nat -A POSTROUTING -s $VPN_IPV4_CIDR -o $NIC -j MASQUERADE; iptables -A FORWARD -i $WG_IFACE -j ACCEPT; iptables -A FORWARD -i $NIC -o $WG_IFACE -j ACCEPT
-PostDown = iptables -t nat -D POSTROUTING -s $VPN_IPV4_CIDR -o $NIC -j MASQUERADE; iptables -D FORWARD -i $WG_IFACE -j ACCEPT; iptables -D FORWARD -i $NIC -o $WG_IFACE -j ACCEPT
+MTU = $WG_MTU
+PostUp = $post_up
+PostDown = $post_down
 
 [Peer]
 PublicKey = $CLIENT_PUB_KEY
@@ -249,11 +280,12 @@ EOF
 function write_client_config() {
 	mkdir -p "$WG_CLIENT_DIR"
 	CLIENT_CONF="$WG_CLIENT_DIR/${CLIENT_NAME}.conf"
-	cat >"$CLIENT_CONF" <<EOF
+cat >"$CLIENT_CONF" <<EOF
 [Interface]
 PrivateKey = $CLIENT_PRIV_KEY
 Address = $CLIENT_IPV4/32
-DNS = 1.1.1.1
+DNS = $CLIENT_DNS
+MTU = $WG_MTU
 
 [Peer]
 PublicKey = $SERVER_PUB_KEY
@@ -319,12 +351,20 @@ function add_client() {
 	load_or_create_server_keys
 	choose_client_allowed_ips
 	local default_endpoint=""
+	CLIENT_DNS="$CLIENT_DNS_DEFAULT"
+	WG_MTU=$(awk '/^MTU/ {print $3; exit}' "$WG_CONF" 2>/dev/null || echo "$WG_MTU_DEFAULT")
 	if ls "$WG_CLIENT_DIR"/*.conf >/dev/null 2>&1; then
 		default_endpoint=$(awk '/^Endpoint/ {print $3; exit}' "$WG_CLIENT_DIR"/*.conf 2>/dev/null || true)
 		default_endpoint=${default_endpoint%:*}
+		CLIENT_DNS=$(awk '/^DNS/ {print $3; exit}' "$WG_CLIENT_DIR"/*.conf 2>/dev/null || echo "$CLIENT_DNS_DEFAULT")
 	fi
 	read -rp "Client name: " -e -i "client" CLIENT_NAME
 	read -rp "Public endpoint (IP or hostname): " -e -i "$default_endpoint" ENDPOINT
+	read -rp "Client DNS server: " -e -i "$CLIENT_DNS" CLIENT_DNS
+	read -rp "WireGuard MTU (blank for default $WG_MTU_DEFAULT): " -e WG_MTU_INPUT
+	if [[ -n ${WG_MTU_INPUT:-} ]]; then
+		WG_MTU="$WG_MTU_INPUT"
+	fi
 	generate_client_keys
 	next_client_ip_existing
 	CLIENT_CONF="$WG_CLIENT_DIR/${CLIENT_NAME}.conf"
