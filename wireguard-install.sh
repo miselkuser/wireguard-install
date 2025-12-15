@@ -253,10 +253,11 @@ function next_client_ip() {
 function write_server_config() {
 	mkdir -p /etc/wireguard
 	local post_up post_down
-	post_up="iptables -t nat -A POSTROUTING -s $VPN_IPV4_CIDR -o $NIC -j MASQUERADE; iptables -A FORWARD -i $WG_IFACE -j ACCEPT; iptables -A FORWARD -i $NIC -o $WG_IFACE -j ACCEPT"
+	local isolate_cleanup="iptables -D FORWARD -i $WG_IFACE -o $WG_IFACE -j DROP 2>/dev/null || true"
+	post_up="$isolate_cleanup; iptables -t nat -A POSTROUTING -s $VPN_IPV4_CIDR -o $NIC -j MASQUERADE; iptables -A FORWARD -i $WG_IFACE -j ACCEPT; iptables -A FORWARD -i $NIC -o $WG_IFACE -j ACCEPT"
 	post_down="iptables -t nat -D POSTROUTING -s $VPN_IPV4_CIDR -o $NIC -j MASQUERADE; iptables -D FORWARD -i $WG_IFACE -j ACCEPT; iptables -D FORWARD -i $NIC -o $WG_IFACE -j ACCEPT"
 	if [[ $ISOLATE_PEERS == "y" ]]; then
-		post_up="iptables -I FORWARD -i $WG_IFACE -o $WG_IFACE -j DROP; $post_up"
+		post_up="$isolate_cleanup; iptables -I FORWARD -i $WG_IFACE -o $WG_IFACE -j DROP; $post_up"
 		post_down="iptables -D FORWARD -i $WG_IFACE -o $WG_IFACE -j DROP; $post_down"
 	fi
 	cat >"$WG_CONF" <<EOF
